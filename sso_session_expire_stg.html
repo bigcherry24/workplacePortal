@@ -1,0 +1,824 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SSO 토큰 & 로컬 세션 만료 불일치(Desync) 해결 전략</title>
+    <meta name="description" content="SSO 시스템 토큰/쿠키 유효기간과 개별 애플리케이션의 로컬 세션(JSESSIONID) 만료 시간이 다를 때 발생하는 불일치 문제의 3가지 대응 방안을 비교 분석합니다.">
+    
+    <!-- Google Fonts & Icons -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Fira+Code:wght@400;500&family=Outfit:wght@300;400;500;600;700&family=Noto+Sans+KR:wght@300;400;500;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+
+    <style>
+        :root {
+            --bg-primary: #07090e;
+            --bg-secondary: #0e121b;
+            --bg-tertiary: #161c29;
+            --accent-purple: #8b5cf6;
+            --accent-pink: #ec4899;
+            --accent-gradient: linear-gradient(135deg, #8b5cf6 0%, #ec4899 100%);
+            --accent-cyan: #06b6d4;
+            --accent-emerald: #10b981;
+            --accent-amber: #f59e0b;
+            --text-primary: #f8fafc;
+            --text-secondary: #94a3b8;
+            --text-muted: #64748b;
+            --border-color: rgba(255, 255, 255, 0.06);
+            --border-glow: rgba(139, 92, 246, 0.2);
+            --transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+            --font-main: 'Outfit', 'Noto Sans KR', sans-serif;
+            --font-mono: 'Fira Code', monospace;
+        }
+
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+        }
+
+        body {
+            background-color: var(--bg-primary);
+            color: var(--text-primary);
+            font-family: var(--font-main);
+            line-height: 1.6;
+            overflow-x: hidden;
+        }
+
+        /* Scrollbar styling */
+        ::-webkit-scrollbar {
+            width: 8px;
+            height: 8px;
+        }
+        ::-webkit-scrollbar-track {
+            background: var(--bg-primary);
+        }
+        ::-webkit-scrollbar-thumb {
+            background: var(--bg-tertiary);
+            border-radius: 4px;
+        }
+        ::-webkit-scrollbar-thumb:hover {
+            background: var(--accent-purple);
+        }
+
+        .container {
+            max-width: 1200px;
+            margin: 0 auto;
+            padding: 2.5rem 2rem;
+        }
+
+        /* Header Section */
+        header {
+            position: relative;
+            padding: 4rem 0 3rem;
+            text-align: center;
+            border-bottom: 1px solid var(--border-color);
+            margin-bottom: 3.5rem;
+        }
+
+        header::before {
+            content: '';
+            position: absolute;
+            top: -60px;
+            left: 50%;
+            transform: translateX(-50%);
+            width: 700px;
+            height: 250px;
+            background: radial-gradient(circle, rgba(139, 92, 246, 0.12) 0%, rgba(236, 72, 153, 0.05) 50%, transparent 100%);
+            z-index: -1;
+            filter: blur(50px);
+        }
+
+        .badge {
+            display: inline-block;
+            padding: 0.35rem 0.85rem;
+            font-size: 0.8rem;
+            font-weight: 600;
+            color: var(--accent-pink);
+            background: rgba(236, 72, 153, 0.08);
+            border: 1px solid rgba(236, 72, 153, 0.2);
+            border-radius: 50px;
+            margin-bottom: 1rem;
+            letter-spacing: 0.05em;
+            text-transform: uppercase;
+        }
+
+        h1 {
+            font-size: 2.5rem;
+            font-weight: 700;
+            letter-spacing: -0.02em;
+            margin-bottom: 1rem;
+            background: linear-gradient(135deg, #ffffff 40%, #e2e8f0 100%);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+        }
+
+        header p {
+            font-size: 1.1rem;
+            color: var(--text-secondary);
+            max-width: 800px;
+            margin: 0 auto;
+            font-weight: 300;
+        }
+
+        /* Problem Section */
+        .problem-box {
+            background: rgba(236, 72, 153, 0.03);
+            border: 1px solid rgba(236, 72, 153, 0.15);
+            border-radius: 16px;
+            padding: 2rem;
+            margin-bottom: 3.5rem;
+            display: flex;
+            gap: 1.5rem;
+            align-items: flex-start;
+        }
+
+        .problem-icon {
+            font-size: 2rem;
+            color: var(--accent-pink);
+            background: rgba(236, 72, 153, 0.1);
+            padding: 1rem;
+            border-radius: 12px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+
+        .problem-content h2 {
+            font-size: 1.35rem;
+            font-weight: 600;
+            margin-bottom: 0.5rem;
+            color: var(--text-primary);
+        }
+
+        .problem-content p {
+            font-size: 0.95rem;
+            color: var(--text-secondary);
+            font-weight: 300;
+        }
+
+        /* Strategies Grid Layout */
+        .section-title {
+            font-size: 1.8rem;
+            font-weight: 600;
+            margin-bottom: 2rem;
+            display: flex;
+            align-items: center;
+            gap: 0.75rem;
+        }
+
+        .section-title i {
+            background: var(--accent-gradient);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+        }
+
+        .strategies-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+            gap: 1.5rem;
+            margin-bottom: 4rem;
+        }
+
+        .strategy-card {
+            background-color: var(--bg-secondary);
+            border: 1px solid var(--border-color);
+            border-radius: 16px;
+            padding: 2rem;
+            transition: var(--transition);
+            cursor: pointer;
+            position: relative;
+        }
+
+        .strategy-card::before {
+            content: '';
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 4px;
+            background: var(--accent-gradient);
+            opacity: 0;
+            transition: var(--transition);
+        }
+
+        .strategy-card:hover, .strategy-card.active {
+            transform: translateY(-5px);
+            border-color: var(--border-glow);
+            box-shadow: 0 15px 30px rgba(139, 92, 246, 0.08);
+        }
+
+        .strategy-card:hover::before, .strategy-card.active::before {
+            opacity: 1;
+        }
+
+        .strategy-badge {
+            display: inline-block;
+            padding: 0.25rem 0.6rem;
+            font-size: 0.75rem;
+            font-weight: 600;
+            border-radius: 4px;
+            margin-bottom: 1rem;
+            text-transform: uppercase;
+        }
+
+        .badge-periodic { background: rgba(6, 182, 212, 0.1); color: var(--accent-cyan); border: 1px solid rgba(6, 182, 212, 0.2); }
+        .badge-backchannel { background: rgba(16, 185, 129, 0.1); color: var(--accent-emerald); border: 1px solid rgba(16, 185, 129, 0.2); }
+        .badge-silent { background: rgba(245, 158, 11, 0.1); color: var(--accent-amber); border: 1px solid rgba(245, 158, 11, 0.2); }
+
+        .strategy-card h3 {
+            font-size: 1.25rem;
+            font-weight: 600;
+            margin-bottom: 0.75rem;
+        }
+
+        .strategy-card p {
+            font-size: 0.9rem;
+            color: var(--text-secondary);
+            font-weight: 300;
+            margin-bottom: 1.25rem;
+        }
+
+        .strategy-indicators {
+            display: flex;
+            gap: 1.5rem;
+            font-size: 0.8rem;
+            border-top: 1px solid var(--border-color);
+            padding-top: 1rem;
+        }
+
+        .indicator {
+            display: flex;
+            flex-direction: column;
+        }
+
+        .indicator-label {
+            color: var(--text-muted);
+            margin-bottom: 0.25rem;
+        }
+
+        .indicator-val {
+            font-weight: 600;
+        }
+
+        /* Detail Section */
+        .detail-panel {
+            background-color: var(--bg-secondary);
+            border: 1px solid var(--border-color);
+            border-radius: 20px;
+            padding: 2.5rem;
+            margin-bottom: 4rem;
+        }
+
+        .detail-header {
+            border-bottom: 1px solid var(--border-color);
+            padding-bottom: 1.5rem;
+            margin-bottom: 1.5rem;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 1rem;
+        }
+
+        .detail-title-group h2 {
+            font-size: 1.6rem;
+            font-weight: 600;
+            color: var(--text-primary);
+        }
+
+        .detail-title-group p {
+            font-size: 0.95rem;
+            color: var(--text-secondary);
+            font-weight: 300;
+        }
+
+        .detail-grid {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 2rem;
+        }
+
+        @media (max-width: 768px) {
+            .detail-grid {
+                grid-template-columns: 1fr;
+            }
+        }
+
+        .pros-cons-box {
+            background: var(--bg-tertiary);
+            border: 1px solid var(--border-color);
+            border-radius: 12px;
+            padding: 1.5rem;
+        }
+
+        .pros-cons-box h4 {
+            font-size: 1.1rem;
+            font-weight: 600;
+            margin-bottom: 1rem;
+            display: flex;
+            align-items: center;
+            gap: 0.5rem;
+        }
+
+        .pros-cons-box.pros h4 { color: var(--accent-emerald); }
+        .pros-cons-box.cons h4 { color: var(--accent-pink); }
+
+        .pros-cons-box ul {
+            list-style: none;
+        }
+
+        .pros-cons-box li {
+            font-size: 0.9rem;
+            margin-bottom: 0.75rem;
+            position: relative;
+            padding-left: 1.25rem;
+            font-weight: 300;
+        }
+
+        .pros-cons-box.pros li::before {
+            content: '✓';
+            position: absolute;
+            left: 0;
+            color: var(--accent-emerald);
+            font-weight: bold;
+        }
+
+        .pros-cons-box.cons li::before {
+            content: '✗';
+            position: absolute;
+            left: 0;
+            color: var(--accent-pink);
+            font-weight: bold;
+        }
+
+        /* Implementation Code Block */
+        .impl-section {
+            grid-column: span 2;
+            margin-top: 1rem;
+        }
+
+        @media (max-width: 768px) {
+            .impl-section {
+                grid-column: span 1;
+            }
+        }
+
+        .impl-title {
+            font-size: 1.1rem;
+            font-weight: 600;
+            margin-bottom: 0.75rem;
+            color: var(--accent-purple);
+        }
+
+        pre {
+            background: #090c13 !important;
+            padding: 1.5rem;
+            border-radius: 12px;
+            border: 1px solid var(--border-color);
+            overflow-x: auto;
+            position: relative;
+        }
+
+        .copy-btn {
+            position: absolute;
+            top: 10px;
+            right: 10px;
+            background: rgba(255, 255, 255, 0.05);
+            border: 1px solid var(--border-color);
+            border-radius: 6px;
+            color: var(--text-secondary);
+            padding: 0.4rem 0.8rem;
+            cursor: pointer;
+            font-size: 0.8rem;
+            transition: var(--transition);
+        }
+
+        .copy-btn:hover {
+            background: var(--accent-purple);
+            color: var(--text-primary);
+            border-color: var(--accent-purple);
+        }
+
+        code {
+            font-family: var(--font-mono);
+            font-size: 0.85rem;
+            color: #cbd5e1;
+        }
+
+        .k-keyword { color: #f43f5e; }
+        .k-type { color: #38bdf8; }
+        .k-method { color: #34d399; }
+        .k-string { color: #fbbf24; }
+        .k-comment { color: #64748b; font-style: italic; }
+
+        /* Comparison Table Section */
+        .table-section {
+            background-color: var(--bg-secondary);
+            border: 1px solid var(--border-color);
+            border-radius: 20px;
+            padding: 2.5rem;
+            margin-bottom: 4rem;
+        }
+
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            margin-top: 1.5rem;
+            font-size: 0.95rem;
+        }
+
+        th, td {
+            padding: 1rem;
+            text-align: left;
+            border-bottom: 1px solid var(--border-color);
+        }
+
+        th {
+            font-weight: 600;
+            color: var(--text-secondary);
+            background-color: rgba(255, 255, 255, 0.02);
+        }
+
+        td {
+            font-weight: 300;
+        }
+
+        tr:hover td {
+            background-color: rgba(255, 255, 255, 0.01);
+        }
+
+        .badge-level {
+            display: inline-block;
+            padding: 0.15rem 0.5rem;
+            font-size: 0.75rem;
+            font-weight: 600;
+            border-radius: 4px;
+        }
+        .level-high { background: rgba(236, 72, 153, 0.15); color: var(--accent-pink); }
+        .level-mid { background: rgba(245, 158, 11, 0.15); color: var(--accent-amber); }
+        .level-low { background: rgba(16, 185, 129, 0.15); color: var(--accent-emerald); }
+
+        /* Footer styling */
+        footer {
+            text-align: center;
+            padding: 2rem 0;
+            border-top: 1px solid var(--border-color);
+            color: var(--text-muted);
+            font-size: 0.9rem;
+            font-weight: 300;
+        }
+    </style>
+</head>
+<body>
+
+    <div class="container">
+        <!-- Header -->
+        <header>
+            <span class="badge">SSO Architecture Guide</span>
+            <h1>SSO 토큰 & 로컬 세션 만료 불일치 대응 전략</h1>
+            <p>보안 무결성과 서비스 성능의 최적 균형을 찾기 위한 SSO 쿠키 및 로컬 세션(JSESSIONID)의 수명 관리 핵심 방안</p>
+        </header>
+
+        <!-- Problem Highlight Box -->
+        <div class="problem-box">
+            <div class="problem-icon">
+                <i class="fa-solid fa-triangle-exclamation"></i>
+            </div>
+            <div class="problem-content">
+                <h2>유효기간 불일치(Desync) 문제의 본질</h2>
+                <p>SSO 토큰이 만료되어도 로컬 세션(JSESSIONID)이 남아 있으면 비인가 권한 사용 리스크가 발생합니다. 반대로 로컬 세션이 만료될 때마다 중앙 SSO 검증 API를 지속적으로 직접 연동하게 되면 트래픽과 성능에 심각한 저하가 야기됩니다. 이에 대응하기 위해 아래의 3가지 방안 중 시스템 아키텍처에 가장 잘 맞는 솔루션을 매핑해야 합니다.</p>
+            </div>
+        </div>
+
+        <!-- Strategy Grid Header -->
+        <h2 class="section-title"><i class="fa-solid fa-shield-cat"></i> 3대 불일치 해결 방안</h2>
+        
+        <!-- Strategies Grid -->
+        <div class="strategies-grid">
+            <!-- Strategy 1 -->
+            <div class="strategy-card active" onclick="showStrategy(0)" id="card-0">
+                <span class="strategy-badge badge-periodic">Periodic Check</span>
+                <h3>1. 주기적 토큰 재검증</h3>
+                <p>로컬 세션 내부에 마지막 API 검증 시각을 보관하고, 5~10분 단위로 세션을 활성화하며 재인증을 백그라운드로 처리합니다.</p>
+                <div class="strategy-indicators">
+                    <div class="indicator">
+                        <span class="indicator-label">구현 난이도</span>
+                        <span class="indicator-val" style="color: var(--accent-amber);">보통</span>
+                    </div>
+                    <div class="indicator">
+                        <span class="indicator-label">보안성</span>
+                        <span class="indicator-val" style="color: var(--accent-emerald);">높음</span>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Strategy 2 -->
+            <div class="strategy-card" onclick="showStrategy(1)" id="card-1">
+                <span class="strategy-badge badge-backchannel">Back-channel SLO</span>
+                <h3>2. 백채널 단일 로그아웃</h3>
+                <p>SSO 서버 만료 또는 로그아웃 시점에, 애플리케이션으로 웹훅/이벤트 콜백을 전달하여 원격으로 로컬 세션을 차단합니다.</p>
+                <div class="strategy-indicators">
+                    <div class="indicator">
+                        <span class="indicator-label">구현 난이도</span>
+                        <span class="indicator-val" style="color: var(--accent-pink);">높음</span>
+                    </div>
+                    <div class="indicator">
+                        <span class="indicator-label">보안성</span>
+                        <span class="indicator-val" style="color: var(--accent-emerald);">매우 높음</span>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Strategy 3 -->
+            <div class="strategy-card" onclick="showStrategy(2)" id="card-2">
+                <span class="strategy-badge badge-silent">Silent Login</span>
+                <h3>3. 무통화 로그인 & 연동</h3>
+                <p>로컬 세션은 짧게 유지하고 만료 시 SSO 쿠키 정보를 감지, 로그인 창 노출 없이 원활히 세션을 재획득합니다.</p>
+                <div class="strategy-indicators">
+                    <div class="indicator">
+                        <span class="indicator-label">구현 난이도</span>
+                        <span class="indicator-val" style="color: var(--accent-emerald);">낮음</span>
+                    </div>
+                    <div class="indicator">
+                        <span class="indicator-label">보안성</span>
+                        <span class="indicator-val" style="color: var(--accent-amber);">보통</span>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Detail Strategy Panel -->
+        <div class="detail-panel" id="detail-panel">
+            <div class="detail-header">
+                <div class="detail-title-group">
+                    <h2 id="detail-title">주기적 토큰 재검증 방식</h2>
+                    <p id="detail-desc">로컬 세션을 캐시로 유지하되 특정 간격마다 SSO API에 토큰의 생존 신호를 묻습니다.</p>
+                </div>
+                <span class="strategy-badge badge-periodic" id="detail-badge">Periodic Check</span>
+            </div>
+
+            <div class="detail-grid">
+                <!-- Pros -->
+                <div class="pros-cons-box pros">
+                    <h4><i class="fa-regular fa-thumbs-up"></i> 장점 (Pros)</h4>
+                    <ul id="detail-pros">
+                        <li>실시간 검증에 버금가는 높은 수준의 세션 일관성을 가집니다.</li>
+                        <li>매 API 요청마다 SSO에 연동하지 않아 통신 비용이 최소화됩니다.</li>
+                        <li>애플리케이션 필터 단계만으로도 자체 구현이 가능합니다.</li>
+                    </ul>
+                </div>
+                <!-- Cons -->
+                <div class="pros-cons-box cons">
+                    <h4><i class="fa-regular fa-thumbs-down"></i> 단점 (Cons)</h4>
+                    <ul id="detail-cons">
+                        <li>검증 주기(예: 5분)만큼의 보안 갭(Gap)이 존재할 수 있습니다.</li>
+                        <li>최초 세션 생성 시점의 검증 기록 로직 추가가 필요합니다.</li>
+                    </ul>
+                </div>
+
+                <!-- Implementation Code -->
+                <div class="impl-section" id="code-section">
+                    <h4 class="impl-title">핵심 구현 로직 예시</h4>
+                    <pre><button class="copy-btn" onclick="copyCode()"><i class="fa-regular fa-copy"></i> Copy</button><code id="code-block"><span class="k-comment">// Custom Filter 내 주기적 토큰 검증 처리</span>
+<span class="k-type">HttpSession</span> session = request.getSession(<span class="k-keyword">false</span>);
+<span class="k-keyword">if</span> (session != <span class="k-keyword">null</span>) {
+    <span class="k-type">Long</span> lastCheck = (<span class="k-type">Long</span>) session.getAttribute(<span class="k-string">"LAST_SSO_CHECK"</span>);
+    <span class="k-type">long</span> now = <span class="k-type">System</span>.currentTimeMillis();
+    
+    <span class="k-comment">// 5분(300,000 ms) 초과 시 재검증</span>
+    <span class="k-keyword">if</span> (lastCheck == <span class="k-keyword">null</span> || (now - lastCheck > 5 * 60 * 1000)) {
+        <span class="k-type">String</span> user = validateSsoTokenWithExternalApi(ssoToken);
+        <span class="k-keyword">if</span> (user == <span class="k-keyword">null</span>) {
+            session.invalidate(); <span class="k-comment">// SSO 만료 -> 즉시 강제 로그아웃</span>
+            SecurityContextHolder.clearContext();
+            response.sendRedirect(<span class="k-string">"/sso/login"</span>);
+            <span class="k-keyword">return</span>;
+        }
+        session.setAttribute(<span class="k-string">"LAST_SSO_CHECK"</span>, now);
+    }
+}</code></pre>
+                </div>
+            </div>
+        </div>
+
+        <!-- Strategy Matrix Table -->
+        <div class="table-section">
+            <h2 class="section-title"><i class="fa-solid fa-table"></i> 아키텍처 비교 매트릭스</h2>
+            <table>
+                <thead>
+                    <tr>
+                        <th>방안</th>
+                        <th>구현 난이도</th>
+                        <th>보안성</th>
+                        <th>SSO 부하 영향</th>
+                        <th>추천 적용 환경</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr>
+                        <td><strong>주기적 토큰 재검증</strong></td>
+                        <td><span class="badge-level level-mid">보통</span></td>
+                        <td><span class="badge-level level-high">높음</span></td>
+                        <td>낮음 (주기적 캐싱)</td>
+                        <td>API 응답 속도 및 데이터 정합성이 균형을 이루어야 하는 포털 시스템</td>
+                    </tr>
+                    <tr>
+                        <td><strong>백채널 단일 로그아웃</strong></td>
+                        <td><span class="badge-level level-high">높음</span></td>
+                        <td><span class="badge-level level-high">매우 높음</span></td>
+                        <td>매우 낮음 (이벤트식 호출)</td>
+                        <td>금융, 인사관리 등 세션 불일치가 비즈니스 사고로 이어질 수 있는 고보안 환경</td>
+                    </tr>
+                    <tr>
+                        <td><strong>무통화 자동 로그인</strong></td>
+                        <td><span class="badge-level level-low">낮음</span></td>
+                        <td><span class="badge-level level-mid">보통</span></td>
+                        <td>다소 높음 (세션 만료 시 검증)</td>
+                        <td>사용성 향상이 목적이며, 일반 정보 조회성 서비스 중심의 업무 환경</td>
+                    </tr>
+                </tbody>
+            </table>
+        </div>
+
+        <!-- Footer -->
+        <footer>
+            <p>&copy; 2026 Enterprise Security Architecture. All rights reserved.</p>
+        </footer>
+    </div>
+
+    <!-- Interactive script -->
+    <script>
+        const strategies = [
+            {
+                title: "주기적 토큰 재검증 방식 (Periodic Check)",
+                desc: "로컬 세션을 캐시로 유지하되 특정 간격마다 SSO API에 토큰의 생존 신호를 묻습니다.",
+                badgeClass: "strategy-badge badge-periodic",
+                badgeText: "Periodic Check",
+                pros: [
+                    "실시간 검증에 버금가는 높은 수준의 세션 일관성을 가집니다.",
+                    "매 API 요청마다 SSO에 연동하지 않아 통신 비용이 최소화됩니다.",
+                    "애플리케이션 필터 단계만으로도 자체 구현이 가능합니다."
+                ],
+                cons: [
+                    "검증 주기(예: 5분)만큼의 보안 갭(Gap)이 존재할 수 있습니다.",
+                    "최초 세션 생성 시점의 검증 기록 로직 추가가 필요합니다."
+                ],
+                code: `<span class="k-comment">// Custom Filter 내 주기적 토큰 검증 처리</span>
+<span class="k-type">HttpSession</span> session = request.getSession(<span class="k-keyword">false</span>);
+<span class="k-keyword">if</span> (session != <span class="k-keyword">null</span>) {
+    <span class="k-type">Long</span> lastCheck = (<span class="k-type">Long</span>) session.getAttribute(<span class="k-string">"LAST_SSO_CHECK"</span>);
+    <span class="k-type">long</span> now = <span class="k-type">System</span>.currentTimeMillis();
+    
+    <span class="k-comment">// 5분(300,000 ms) 초과 시 재검증</span>
+    <span class="k-keyword">if</span> (lastCheck == <span class="k-keyword">null</span> || (now - lastCheck > 5 * 60 * 1000)) {
+        <span class="k-type">String</span> user = validateSsoTokenWithExternalApi(ssoToken);
+        <span class="k-keyword">if</span> (user == <span class="k-keyword">null</span>) {
+            session.invalidate(); <span class="k-comment">// SSO 만료 -> 즉시 강제 로그아웃</span>
+            SecurityContextHolder.clearContext();
+            response.sendRedirect(<span class="k-string">"/sso/login"</span>);
+            <span class="k-keyword">return</span>;
+        }
+        session.setAttribute(<span class="k-string">"LAST_SSO_CHECK"</span>, now);
+    }
+}`
+            },
+            {
+                title: "백채널 단일 로그아웃 방식 (Back-channel SLO)",
+                desc: "SSO 서버가 직접 각 클라이언트의 세션 폐기 API를 원격 호출하여 보안을 즉시 강제합니다.",
+                badgeClass: "strategy-badge badge-backchannel",
+                badgeText: "Back-channel SLO",
+                pros: [
+                    "SSO 세션이 종료되는 순간 실시간으로 모든 로컬 세션도 동시 파괴되어 빈틈없는 보안을 보장합니다.",
+                    "로컬 애플리케이션에서 정기적으로 통신을 날릴 필요가 없어 네트워크 자원이 절약됩니다."
+                ],
+                cons: [
+                    "SSO 서버가 모든 연계 시스템의 세션 해제 API URL 및 세션 ID 맵을 추적 관리해야 합니다.",
+                    "세션 클러스터링(Spring Session Redis 등)과 같은 통합 메모리 세션 아키텍처 구축이 동반되어야 정상 구현 가능합니다."
+                ],
+                code: `<span class="k-comment">// 백채널 로그아웃 컨트롤러 (SSO Server가 호출하는 API)</span>
+<span class="k-keyword">@PostMapping</span>(<span class="k-string">"/sso/logout-notification"</span>)
+<span class="k-keyword">public</span> <span class="k-type">ResponseEntity</span>&lt;<span class="k-type">Void</span>&gt; <span class="k-method">ssoLogoutNotify</span>(<span class="k-keyword">@RequestBody</span> <span class="k-type">Map</span>&lt;<span class="k-type">String</span>, <span class="k-type">Object</span>&gt; payload) {
+    <span class="k-type">String</span> targetUserId = (<span class="k-type">String</span>) payload.get(<span class="k-string">"userId"</span>);
+    
+    <span class="k-comment">// Spring Session Repository 또는 Session Registry에서 해당 사용자의 세션 정보 조회</span>
+    <span class="k-type">List</span>&lt;<span class="k-type">Session</span>&gt; userSessions = findActiveSessionsByUserId(targetUserId);
+    
+    <span class="k-keyword">for</span> (<span class="k-type">Session</span> s : userSessions) {
+        sessionRepository.deleteById(s.getId()); <span class="k-comment">// 중앙 Redis 상의 세션 삭제 -> 로컬 강제 만료</span>
+    }
+    <span class="k-keyword">return</span> <span class="k-type">ResponseEntity</span>.ok().build();
+}`
+            },
+            {
+                title: "느슨한 로컬 세션 & 무통화 로그인 방식 (Silent Login)",
+                desc: "로컬 세션은 짧게 두되 만료되면 SSO 쿠키를 확인하여 팝업이나 화면 새로고침 없이 세션을 갱신합니다.",
+                badgeClass: "strategy-badge badge-silent",
+                badgeText: "Silent Login",
+                pros: [
+                    "사용자는 세션 연장에 관해 어떤 방해도 받지 않고 무중단(Seamless) 경험을 얻습니다.",
+                    "SSO 서버가 세션 매핑 등을 유지할 필요가 없어 분산형 아키텍처에 유리합니다."
+                ],
+                cons: [
+                    "로컬 세션이 만료될 때마다(예: 30분) 백그라운드에서 토큰 연동 REST 통신이 발생하여 일시적인 로딩 지연이 발생할 수 있습니다.",
+                    "SSO 쿠키 유출 시 제3자의 재로그인을 걸러내기 어려워 로컬 세션의 모니터링이 추가로 요구됩니다."
+                ],
+                code: `<span class="k-comment">// 로컬 세션 소멸 후 재접속 시 검증 필터 동작</span>
+<span class="k-keyword">if</span> (ssoToken != <span class="k-keyword">null</span> && SecurityContextHolder.getContext().getAuthentication() == <span class="k-keyword">null</span>) {
+    <span class="k-comment">// SSO 토큰 유효성 검출</span>
+    <span class="k-type">String</span> username = validateSsoTokenWithExternalApi(ssoToken);
+    
+    <span class="k-keyword">if</span> (username != <span class="k-keyword">null</span>) {
+        <span class="k-type">UserDetails</span> details = userDetailsService.loadUserByUsername(username);
+        <span class="k-type">UsernamePasswordAuthenticationToken</span> auth = 
+            <span class="k-keyword">new</span> <span class="k-type">UsernamePasswordAuthenticationToken</span>(details, <span class="k-keyword">null</span>, details.getAuthorities());
+            
+        <span class="k-comment">// Security Context 복구 (사용자 인지 없이 로컬 세션 신규 자동 발급)</span>
+        SecurityContextHolder.getContext().setAuthentication(auth);
+    }
+}`
+            }
+        ];
+
+        function showStrategy(index) {
+            // Update active states in cards
+            const cards = document.querySelectorAll('.strategy-card');
+            cards.forEach((card, idx) => {
+                if (idx === index) {
+                    card.classList.add('active');
+                } else {
+                    card.classList.remove('active');
+                }
+            });
+
+            // Update details
+            const detailTitle = document.getElementById('detail-title');
+            const detailDesc = document.getElementById('detail-desc');
+            const detailBadge = document.getElementById('detail-badge');
+            const detailPros = document.getElementById('detail-pros');
+            const detailCons = document.getElementById('detail-cons');
+            const codeBlock = document.getElementById('code-block');
+
+            // Fade animation
+            const panel = document.getElementById('detail-panel');
+            panel.style.opacity = '0.3';
+            panel.style.transform = 'translateY(5px)';
+
+            setTimeout(() => {
+                detailTitle.innerText = strategies[index].title;
+                detailDesc.innerText = strategies[index].desc;
+                
+                // Update badge class and text
+                detailBadge.className = strategies[index].badgeClass;
+                detailBadge.innerText = strategies[index].badgeText;
+
+                // Update Pros
+                detailPros.innerHTML = '';
+                strategies[index].pros.forEach(pro => {
+                    const li = document.createElement('li');
+                    li.innerText = pro;
+                    detailPros.appendChild(li);
+                });
+
+                // Update Cons
+                detailCons.innerHTML = '';
+                strategies[index].cons.forEach(con => {
+                    const li = document.createElement('li');
+                    li.innerText = con;
+                    detailCons.appendChild(li);
+                });
+
+                // Update code block
+                codeBlock.innerHTML = strategies[index].code;
+
+                panel.style.opacity = '1';
+                panel.style.transform = 'translateY(0)';
+            }, 200);
+        }
+
+        // Set transition property
+        document.getElementById('detail-panel').style.transition = 'opacity 0.2s ease-out, transform 0.2s ease-out';
+
+        function copyCode() {
+            const codeText = document.getElementById('code-block').innerText;
+            navigator.clipboard.writeText(codeText).then(() => {
+                const btn = document.querySelector('.copy-btn');
+                const originalHtml = btn.innerHTML;
+                btn.innerHTML = `<i class="fa-solid fa-check"></i> Copied!`;
+                btn.style.background = 'var(--accent-emerald)';
+                btn.style.color = '#ffffff';
+
+                setTimeout(() => {
+                    btn.innerHTML = originalHtml;
+                    btn.style.background = '';
+                    btn.style.color = '';
+                }, 2000);
+            }).catch(err => {
+                console.error('Failed to copy text: ', err);
+            });
+        }
+    </script>
+</body>
+</html>

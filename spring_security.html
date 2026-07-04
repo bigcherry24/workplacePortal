@@ -1,0 +1,708 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Spring Security 세션 관리 및 유효성 동작 원리</title>
+    <meta name="description" content="Spring Security의 인증 성공 후 세션 생성, 유효성 검증, 만료 및 갱신 동작 메커니즘을 상세히 분석합니다.">
+    
+    <!-- Google Fonts & Icons -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Fira+Code:wght@400;500&family=Outfit:wght@300;400;500;600;700&family=Noto+Sans+KR:wght@300;400;500;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+
+    <style>
+        :root {
+            --bg-primary: #080b11;
+            --bg-secondary: #0f131a;
+            --bg-tertiary: #161b24;
+            --accent-primary: #6366f1;
+            --accent-secondary: #a855f7;
+            --accent-gradient: linear-gradient(135deg, #6366f1 0%, #a855f7 100%);
+            --accent-cyan: #06b6d4;
+            --accent-emerald: #10b981;
+            --accent-amber: #f59e0b;
+            --text-primary: #f8fafc;
+            --text-secondary: #94a3b8;
+            --text-muted: #627289;
+            --border-color: rgba(255, 255, 255, 0.06);
+            --border-glow: rgba(99, 102, 241, 0.15);
+            --transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+            --font-main: 'Outfit', 'Noto Sans KR', sans-serif;
+            --font-mono: 'Fira Code', monospace;
+        }
+
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+        }
+
+        body {
+            background-color: var(--bg-primary);
+            color: var(--text-primary);
+            font-family: var(--font-main);
+            line-height: 1.6;
+            overflow-x: hidden;
+        }
+
+        /* Scrollbar styling */
+        ::-webkit-scrollbar {
+            width: 8px;
+            height: 8px;
+        }
+        ::-webkit-scrollbar-track {
+            background: var(--bg-primary);
+        }
+        ::-webkit-scrollbar-thumb {
+            background: var(--bg-tertiary);
+            border-radius: 4px;
+        }
+        ::-webkit-scrollbar-thumb:hover {
+            background: var(--accent-primary);
+        }
+
+        /* Container Layout */
+        .container {
+            max-width: 1200px;
+            margin: 0 auto;
+            padding: 2rem;
+        }
+
+        /* Header section */
+        header {
+            position: relative;
+            padding: 4rem 0 3rem;
+            text-align: center;
+            border-bottom: 1px solid var(--border-color);
+            margin-bottom: 3rem;
+        }
+
+        header::before {
+            content: '';
+            position: absolute;
+            top: -50px;
+            left: 50%;
+            transform: translateX(-50%);
+            width: 600px;
+            height: 250px;
+            background: radial-gradient(circle, rgba(99, 102, 241, 0.12) 0%, rgba(168, 85, 247, 0.05) 50%, transparent 100%);
+            z-index: -1;
+            filter: blur(40px);
+        }
+
+        .badge {
+            display: inline-block;
+            padding: 0.35rem 0.85rem;
+            font-size: 0.8rem;
+            font-weight: 600;
+            color: var(--accent-cyan);
+            background: rgba(6, 182, 212, 0.08);
+            border: 1px solid rgba(6, 182, 212, 0.2);
+            border-radius: 50px;
+            margin-bottom: 1rem;
+            letter-spacing: 0.05em;
+            text-transform: uppercase;
+        }
+
+        h1 {
+            font-size: 2.8rem;
+            font-weight: 700;
+            letter-spacing: -0.02em;
+            margin-bottom: 1rem;
+            background: linear-gradient(135deg, #ffffff 30%, #94a3b8 100%);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+        }
+
+        header p {
+            font-size: 1.15rem;
+            color: var(--text-secondary);
+            max-width: 700px;
+            margin: 0 auto;
+            font-weight: 300;
+        }
+
+        /* Grid Section */
+        .grid-cards {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+            gap: 1.5rem;
+            margin-bottom: 4rem;
+        }
+
+        .card {
+            background-color: var(--bg-secondary);
+            border: 1px solid var(--border-color);
+            border-radius: 16px;
+            padding: 2rem;
+            position: relative;
+            overflow: hidden;
+            transition: var(--transition);
+            box-shadow: var(--card-shadow);
+        }
+
+        .card::before {
+            content: '';
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 4px;
+            background: var(--accent-gradient);
+            opacity: 0;
+            transition: var(--transition);
+        }
+
+        .card:hover {
+            transform: translateY(-5px);
+            border-color: var(--border-glow);
+            box-shadow: 0 15px 30px rgba(99, 102, 241, 0.08);
+        }
+
+        .card:hover::before {
+            opacity: 1;
+        }
+
+        .card-icon {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            width: 50px;
+            height: 50px;
+            border-radius: 12px;
+            margin-bottom: 1.5rem;
+            font-size: 1.5rem;
+        }
+
+        .card-icon.blue {
+            background: rgba(99, 102, 241, 0.1);
+            color: var(--accent-primary);
+        }
+
+        .card-icon.green {
+            background: rgba(16, 185, 129, 0.1);
+            color: var(--accent-emerald);
+        }
+
+        .card-icon.amber {
+            background: rgba(245, 158, 11, 0.1);
+            color: var(--accent-amber);
+        }
+
+        .card h3 {
+            font-size: 1.3rem;
+            font-weight: 600;
+            margin-bottom: 0.75rem;
+            color: var(--text-primary);
+        }
+
+        .card p {
+            font-size: 0.95rem;
+            color: var(--text-secondary);
+            font-weight: 300;
+        }
+
+        /* Flow Visualizer section */
+        .interactive-section {
+            background-color: var(--bg-secondary);
+            border: 1px solid var(--border-color);
+            border-radius: 20px;
+            padding: 2.5rem;
+            margin-bottom: 4rem;
+        }
+
+        .section-title {
+            font-size: 1.8rem;
+            font-weight: 600;
+            margin-bottom: 1.5rem;
+            display: flex;
+            align-items: center;
+            gap: 0.75rem;
+        }
+
+        .section-title i {
+            background: var(--accent-gradient);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+        }
+
+        /* Interactive Timeline styling */
+        .timeline {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 2rem;
+            margin-top: 2rem;
+            position: relative;
+        }
+
+        @media (max-width: 768px) {
+            .timeline {
+                grid-template-columns: 1fr;
+                gap: 1.5rem;
+            }
+        }
+
+        .timeline-item {
+            background: var(--bg-tertiary);
+            border: 1px solid var(--border-color);
+            border-radius: 12px;
+            padding: 1.5rem;
+            position: relative;
+            cursor: pointer;
+            transition: var(--transition);
+        }
+
+        .timeline-item:hover, .timeline-item.active {
+            border-color: var(--accent-primary);
+            box-shadow: 0 0 15px rgba(99, 102, 241, 0.15);
+        }
+
+        .timeline-step {
+            position: absolute;
+            top: -15px;
+            left: 20px;
+            width: 30px;
+            height: 30px;
+            border-radius: 50%;
+            background: var(--accent-gradient);
+            color: var(--text-primary);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-weight: 600;
+            font-size: 0.9rem;
+            box-shadow: 0 0 10px rgba(99, 102, 241, 0.4);
+        }
+
+        .timeline-item h4 {
+            margin-top: 0.5rem;
+            margin-bottom: 0.5rem;
+            font-size: 1.1rem;
+            font-weight: 600;
+        }
+
+        .timeline-item p {
+            font-size: 0.9rem;
+            color: var(--text-secondary);
+            font-weight: 300;
+        }
+
+        /* Detail display for selected step */
+        .step-detail-container {
+            margin-top: 2rem;
+            padding: 1.5rem;
+            background: var(--bg-tertiary);
+            border-left: 4px solid var(--accent-primary);
+            border-radius: 0 12px 12px 0;
+            min-height: 120px;
+            transition: var(--transition);
+        }
+
+        .step-detail-title {
+            font-size: 1.15rem;
+            font-weight: 600;
+            margin-bottom: 0.5rem;
+            color: var(--accent-cyan);
+            display: flex;
+            align-items: center;
+            gap: 0.5rem;
+        }
+
+        .step-detail-content {
+            font-size: 0.95rem;
+            color: var(--text-primary);
+        }
+
+        .step-detail-content ul {
+            list-style: none;
+            margin-top: 0.75rem;
+        }
+
+        .step-detail-content li {
+            margin-bottom: 0.5rem;
+            padding-left: 1.5rem;
+            position: relative;
+        }
+
+        .step-detail-content li::before {
+            content: '→';
+            position: absolute;
+            left: 0;
+            color: var(--accent-primary);
+        }
+
+        /* Config / Code section */
+        .code-section {
+            background-color: var(--bg-secondary);
+            border: 1px solid var(--border-color);
+            border-radius: 20px;
+            padding: 2.5rem;
+            margin-bottom: 4rem;
+        }
+
+        .tab-menu {
+            display: flex;
+            gap: 1rem;
+            border-bottom: 1px solid var(--border-color);
+            margin-bottom: 1.5rem;
+            padding-bottom: 0.5rem;
+        }
+
+        .tab-btn {
+            background: transparent;
+            border: none;
+            color: var(--text-secondary);
+            font-size: 1rem;
+            font-weight: 500;
+            padding: 0.5rem 1rem;
+            cursor: pointer;
+            position: relative;
+            transition: var(--transition);
+        }
+
+        .tab-btn:hover {
+            color: var(--text-primary);
+        }
+
+        .tab-btn.active {
+            color: var(--accent-primary);
+        }
+
+        .tab-btn.active::after {
+            content: '';
+            position: absolute;
+            bottom: -9px;
+            left: 0;
+            width: 100%;
+            height: 2px;
+            background: var(--accent-primary);
+        }
+
+        .code-container {
+            display: none;
+            position: relative;
+        }
+
+        .code-container.active {
+            display: block;
+        }
+
+        .copy-btn {
+            position: absolute;
+            top: 10px;
+            right: 10px;
+            background: rgba(255, 255, 255, 0.05);
+            border: 1px solid var(--border-color);
+            border-radius: 6px;
+            color: var(--text-secondary);
+            padding: 0.4rem 0.8rem;
+            cursor: pointer;
+            font-size: 0.8rem;
+            transition: var(--transition);
+        }
+
+        .copy-btn:hover {
+            background: var(--accent-primary);
+            color: var(--text-primary);
+            border-color: var(--accent-primary);
+        }
+
+        pre {
+            background: #090c13 !important;
+            padding: 1.5rem;
+            border-radius: 12px;
+            border: 1px solid var(--border-color);
+            overflow-x: auto;
+        }
+
+        code {
+            font-family: var(--font-mono);
+            font-size: 0.9rem;
+            color: #cbd5e1;
+        }
+
+        /* Keyword Highlights */
+        .k-keyword { color: #f43f5e; } /* Keywords (public, class, new) */
+        .k-type { color: #38bdf8; }    /* Types (SecurityFilterChain, HttpSecurity) */
+        .k-method { color: #34d399; }  /* Method calls */
+        .k-string { color: #fbbf24; }  /* Strings */
+        .k-comment { color: #64748b; font-style: italic; } /* Comments */
+
+        /* Footer styling */
+        footer {
+            text-align: center;
+            padding: 2rem 0;
+            border-top: 1px solid var(--border-color);
+            color: var(--text-muted);
+            font-size: 0.9rem;
+            font-weight: 300;
+        }
+    </style>
+</head>
+<body>
+
+    <div class="container">
+        <!-- Header -->
+        <header>
+            <span class="badge" id="category-badge">Spring Security Guide</span>
+            <h1 id="main-title">Spring Security 세션 관리 및 동작 원리</h1>
+            <p>인증 성공 이후 스프링 시큐리티와 서블릿 컨테이너가 어떻게 협력하여 세션을 생성하고 유효성을 유지하는지에 대한 핵심 메커니즘을 정의합니다.</p>
+        </header>
+
+        <!-- Grid Cards for Core Concepts -->
+        <div class="grid-cards">
+            <!-- Card 1 -->
+            <div class="card" id="card-creation">
+                <div class="card-icon blue">
+                    <i class="fa-solid fa-cookie-bite"></i>
+                </div>
+                <h3>1. 세션 생성 및 저장</h3>
+                <p>인증에 성공하면 SecurityContext가 생성되고, 이를 <strong>HttpSessionSecurityContextRepository</strong>를 거쳐 서블릿 컨테이너의 <strong>HttpSession</strong>에 저장합니다. 기본 키값은 <code>SPRING_SECURITY_CONTEXT</code>입니다.</p>
+            </div>
+            
+            <!-- Card 2 -->
+            <div class="card" id="card-verification">
+                <div class="card-icon green">
+                    <i class="fa-solid fa-shield-halved"></i>
+                </div>
+                <h3>2. 매 요청 시 검증</h3>
+                <p><strong>SecurityContextHolderFilter</strong>가 매 요청마다 동작하여 <code>JSESSIONID</code>로 바인딩된 세션에서 컨텍스트를 로드한 뒤 <strong>SecurityContextHolder</strong>에 할당해 현재 요청 스레드에서 인증 상태를 유지합니다.</p>
+            </div>
+
+            <!-- Card 3 -->
+            <div class="card" id="card-timeout">
+                <div class="card-icon amber">
+                    <i class="fa-solid fa-hourglass-half"></i>
+                </div>
+                <h3>3. 유효성 및 갱신 관리</h3>
+                <p>유효 시간은 서블릿 컨테이너(Tomcat)가 관리합니다. 요청이 올 때마다 <strong>LastAccessedTime</strong>이 업데이트되어 남은 만료 시간이 자동으로 초기화(연장)됩니다.</p>
+            </div>
+        </div>
+
+        <!-- Interactive Flow Section -->
+        <div class="interactive-section">
+            <h2 class="section-title"><i class="fa-solid fa-bezier-curve"></i> 세션 라이프사이클 흐름도</h2>
+            <p style="color: var(--text-secondary); margin-bottom: 1.5rem; font-weight: 300;">아래 단계를 클릭하면 구체적인 시큐리티 체인의 흐름과 수행 프로세스를 볼 수 있습니다.</p>
+
+            <div class="timeline">
+                <div class="timeline-item active" onclick="showStep(0)">
+                    <div class="timeline-step">1</div>
+                    <h4>인증 성공 및 저장</h4>
+                    <p>로그인 완료 시 세션 생성</p>
+                </div>
+                <div class="timeline-item" onclick="showStep(1)">
+                    <div class="timeline-step">2</div>
+                    <h4>Context 로드 및 복원</h4>
+                    <p>매 요청마다 인증 상태 검증</p>
+                </div>
+                <div class="timeline-item" onclick="showStep(2)">
+                    <div class="timeline-step">3</div>
+                    <h4>세션 만료 & 자동 갱신</h4>
+                    <p>서블릿 유효성 시간 관리</p>
+                </div>
+            </div>
+
+            <div class="step-detail-container" id="step-detail">
+                <div class="step-detail-title" id="detail-title">
+                    <i class="fa-solid fa-arrow-right-to-bracket"></i> 인증 성공 및 저장
+                </div>
+                <div class="step-detail-content" id="detail-content">
+                    사용자가 인증(로그인)에 성공하면 Spring Security는 사용자 정보를 저장하는 <strong>SecurityContext</strong> 객체를 생성합니다.
+                    <ul>
+                        <li>컨텍스트 객체는 <strong>HttpSessionSecurityContextRepository</strong>에 의해 메모리에 올라와 있는 서블릿 세션에 적재됩니다.</li>
+                        <li>세션 내부의 속성(Attribute) 키로 <code>SPRING_SECURITY_CONTEXT</code>가 사용됩니다.</li>
+                        <li>클라이언트(브라우저)에는 해당 세션을 조회할 수 있는 식별자 키인 <code>JSESSIONID</code> 쿠키가 발급됩니다.</li>
+                    </ul>
+                </div>
+            </div>
+        </div>
+
+        <!-- Configuration & Code block Section -->
+        <div class="code-section">
+            <h2 class="section-title"><i class="fa-solid fa-code"></i> 설정 및 코드 구성 예시</h2>
+            <p style="color: var(--text-secondary); margin-bottom: 1.5rem; font-weight: 300;">따로 코드를 작성하지 않아도 시큐리티의 기본 정책(Convention)에 따라 세션이 처리되지만, 필요 시 아래와 같이 커스텀 설정을 할 수 있습니다.</p>
+
+            <div class="tab-menu">
+                <button class="tab-btn active" onclick="switchTab(0)">SecurityConfig.java</button>
+                <button class="tab-btn" onclick="switchTab(1)">application.properties</button>
+                <button class="tab-btn" onclick="switchTab(2)">기본 관례 정책</button>
+            </div>
+
+            <!-- Tab Content 1 -->
+            <div class="code-container active" id="tab-0">
+                <button class="copy-btn" onclick="copyCode(0)"><i class="fa-regular fa-copy"></i> Copy</button>
+                <pre><code id="code-0"><span class="k-comment">// SecurityConfig.java 내 세션 제어 옵션 상세 설정</span>
+<span class="k-keyword">@Bean</span>
+<span class="k-keyword">public</span> <span class="k-type">SecurityFilterChain</span> <span class="k-method">filterChain</span>(<span class="k-type">HttpSecurity</span> http) <span class="k-keyword">throws</span> Exception {
+    http
+        .authorizeHttpRequests(auth -> auth.anyRequest().authenticated())
+        
+        <span class="k-comment">// 세션 관리 기능 상세 활성화 및 제어</span>
+        .sessionManagement(session -> session
+            <span class="k-comment">// 세션 생성 정책: 필요 시 자동 생성(기본값)</span>
+            .sessionCreationPolicy(<span class="k-type">SessionCreationPolicy</span>.IF_REQUIRED)
+            
+            <span class="k-comment">// 세션 고정 공격 방지: 로그인 시 세션 ID 재생성</span>
+            .sessionFixation(fixation -> fixation.changeSessionId())
+            
+            <span class="k-comment">// 중복 로그인 제어: 최대 허용 세션 1개</span>
+            .maximumSessions(1)
+            
+            <span class="k-comment">// true: 초과 접속 방지(로그인 거부), false: 기존 세션 만료</span>
+            .maxSessionsPreventsLogin(<span class="k-keyword">true</span>)
+        );
+        
+    <span class="k-keyword">return</span> http.build();
+}</code></pre>
+            </div>
+
+            <!-- Tab Content 2 -->
+            <div class="code-container" id="tab-1">
+                <button class="copy-btn" onclick="copyCode(1)"><i class="fa-regular fa-copy"></i> Copy</button>
+                <pre><code id="code-1"><span class="k-comment"># application.properties 내 서블릿 컨테이너 세션 유효기간 설정</span>
+
+<span class="k-comment"># 세션 타임아웃 값을 30분으로 지정 (지정하지 않을 시 기본 30분)</span>
+<span class="k-keyword">server.servlet.session.timeout</span>=<span class="k-string">30m</span>
+
+<span class="k-comment"># 세션 쿠키 설정 커스텀</span>
+<span class="k-keyword">server.servlet.session.cookie.name</span>=<span class="k-string">JSESSIONID</span>
+<span class="k-keyword">server.servlet.session.cookie.http-only</span>=<span class="k-string">true</span>
+<span class="k-keyword">server.servlet.session.cookie.secure</span>=<span class="k-string">false</span> <span class="k-comment"># HTTPS 적용 시 true 권장</span></code></pre>
+            </div>
+
+            <!-- Tab Content 3 -->
+            <div class="code-container" id="tab-2">
+                <div style="background: #090c13; padding: 2rem; border-radius: 12px; border: 1px solid var(--border-color);">
+                    <h4 style="margin-bottom: 1rem; color: var(--accent-cyan);">왜 SecurityConfig에 세션 코드가 없어도 정상 작동할까요?</h4>
+                    <p style="margin-bottom: 0.75rem; font-weight: 300; font-size: 0.95rem;">Spring Security는 기본적으로 다음의 <strong>Default 정책</strong>을 명시적 선언 없이 자동으로 실행합니다.</p>
+                    <ul style="list-style: none; font-size: 0.95rem;">
+                        <li style="margin-bottom: 0.5rem; padding-left: 1.5rem; position: relative;">
+                            <strong style="color: var(--accent-primary);">SessionCreationPolicy.IF_REQUIRED</strong>: 인증 정보를 저장해야 하는 등 필요성이 생기면 알아서 세션을 생성합니다.
+                        </li>
+                        <li style="margin-bottom: 0.5rem; padding-left: 1.5rem; position: relative;">
+                            <strong style="color: var(--accent-primary);">Session Fixation Protection</strong>: 세션 하이재킹 공격을 막기 위해 사용자가 로그인을 성공할 때마다 <code>JSESSIONID</code>의 키값을 변경(changeSessionId)해 줍니다.
+                        </li>
+                        <li style="margin-bottom: 0.5rem; padding-left: 1.5rem; position: relative;">
+                            <strong style="color: var(--accent-primary);">Tomcat Lifecycle</strong>: 내장 톰캣 서버에서 관리하는 세션의 LastAccessedTime 필드가 매 요청 포워딩 시 갱신되는 것은 웹 서버의 기본 스펙입니다.
+                        </li>
+                    </ul>
+                </div>
+            </div>
+        </div>
+
+        <!-- Footer -->
+        <footer>
+            <p>&copy; 2026 Company Portal Project. Powered by Spring Security 6.x & Tomcat.</p>
+        </footer>
+    </div>
+
+    <!-- JavaScript logic for interactivity -->
+    <script>
+        const stepData = [
+            {
+                title: "인증 성공 및 저장",
+                icon: "fa-solid fa-arrow-right-to-bracket",
+                color: "var(--accent-cyan)",
+                content: `사용자가 인증(로그인)에 성공하면 Spring Security는 사용자 정보를 저장하는 <strong>SecurityContext</strong> 객체를 생성합니다.
+                <ul>
+                    <li>컨텍스트 객체는 <strong>HttpSessionSecurityContextRepository</strong>에 의해 메모리에 올라와 있는 서블릿 세션에 적재됩니다.</li>
+                    <li>세션 내부의 속성(Attribute) 키로 <code>SPRING_SECURITY_CONTEXT</code>가 사용됩니다.</li>
+                    <li>클라이언트(브라우저)에는 해당 세션을 조회할 수 있는 식별자 키인 <code>JSESSIONID</code> 쿠키가 발급됩니다.</li>
+                </ul>`
+            },
+            {
+                title: "Context 로드 및 복원",
+                icon: "fa-solid fa-shield-halved",
+                color: "var(--accent-emerald)",
+                content: `이후 발생하는 매 HTTP 요청마다 브라우저는 쿠키 헤더에 발급받은 <code>JSESSIONID</code>를 실어서 보냅니다.
+                <ul>
+                    <li><strong>SecurityContextHolderFilter</strong>가 이 <code>JSESSIONID</code>를 확인하고, 서버 내 매핑된 세션 메모리에서 <code>SPRING_SECURITY_CONTEXT</code>를 꺼내옵니다.</li>
+                    <li>가져온 객체는 해당 요청을 처리하는 현재 실행 스레드의 <strong>SecurityContextHolder</strong>에 보관됩니다.</li>
+                    <li>따라서 개발자는 컨트롤러나 다른 코드 어디서나 세션 조회 없이 바로 로그인한 사용자 세션을 꺼내 쓸 수 있습니다.</li>
+                </ul>`
+            },
+            {
+                title: "세션 만료 & 자동 갱신",
+                icon: "fa-solid fa-hourglass-half",
+                color: "var(--accent-amber)",
+                content: `세션이 유지되는 유효기간 관리와 타임아웃은 WAS(서블릿 컨테이너)의 관리 영역입니다.
+                <ul>
+                    <li>기본값(예: 30분) 내에 클라이언트의 추가 요청이 들어오면 컨테이너가 세션 객체의 <strong>LastAccessedTime</strong>(최종 접근 시간)을 업데이트합니다.</li>
+                    <li>이 시점에 남은 만료 시간 타이머가 다시 30분으로 초기화(자동 연장)됩니다.</li>
+                    <li>해당 시간 동안 어떠한 요청도 오지 않으면 세션은 만료되어 소멸하며, 시큐리티 컨텍스트도 지워지게 됩니다.</li>
+                </ul>`
+            }
+        ];
+
+        function showStep(index) {
+            // Update active timeline item
+            const items = document.querySelectorAll('.timeline-item');
+            items.forEach((item, idx) => {
+                if (idx === index) {
+                    item.classList.add('active');
+                } else {
+                    item.classList.remove('active');
+                }
+            });
+
+            // Update step detail content
+            const detailTitle = document.getElementById('detail-title');
+            const detailContent = document.getElementById('detail-content');
+            const detailContainer = document.getElementById('step-detail');
+
+            detailTitle.style.opacity = 0;
+            detailContent.style.opacity = 0;
+
+            setTimeout(() => {
+                detailTitle.innerHTML = `<i class="${stepData[index].icon}"></i> ${stepData[index].title}`;
+                detailTitle.style.color = stepData[index].color;
+                detailContent.innerHTML = stepData[index].content;
+                detailContainer.style.borderLeftColor = stepData[index].color;
+                
+                detailTitle.style.opacity = 1;
+                detailContent.style.opacity = 1;
+            }, 150);
+        }
+
+        // Add CSS transition for fade effect
+        document.getElementById('detail-title').style.transition = 'opacity 0.15s ease-in-out';
+        document.getElementById('detail-content').style.transition = 'opacity 0.15s ease-in-out';
+
+        function switchTab(index) {
+            const tabs = document.querySelectorAll('.tab-btn');
+            const contents = document.querySelectorAll('.code-container');
+
+            tabs.forEach((tab, idx) => {
+                if (idx === index) {
+                    tab.classList.add('active');
+                    contents[idx].classList.add('active');
+                } else {
+                    tab.classList.remove('active');
+                    contents[idx].classList.remove('active');
+                }
+            });
+        }
+
+        function copyCode(index) {
+            const codeText = document.getElementById(`code-${index}`).innerText;
+            navigator.clipboard.writeText(codeText).then(() => {
+                const btn = document.querySelectorAll('.copy-btn')[index];
+                const originalHtml = btn.innerHTML;
+                btn.innerHTML = `<i class="fa-solid fa-check"></i> Copied!`;
+                btn.style.background = 'var(--accent-emerald)';
+                btn.style.color = '#ffffff';
+
+                setTimeout(() => {
+                    btn.innerHTML = originalHtml;
+                    btn.style.background = '';
+                    btn.style.color = '';
+                }, 2000);
+            }).catch(err => {
+                console.error('Failed to copy text: ', err);
+            });
+        }
+    </script>
+</body>
+</html>
