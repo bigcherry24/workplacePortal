@@ -218,4 +218,4 @@ http://localhost:8080/h2-console
 
 ---
 
-**Happy Learning!! 🎉**
+**Happy Learning!!! 🎉**
